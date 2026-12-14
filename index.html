@@ -45,6 +45,7 @@
       <b>Dodaj lot</b>
       <input id="url" placeholder="Link ze Skyscannera (strona wyników), np. https://www.skyscanner.pl/transport/flights/waw/lond/270301/270308/" required>
       <input id="label" placeholder="Nazwa (opcjonalnie)">
+      <input id="target" type="number" min="1" step="1" placeholder="Powiadom, gdy cena spadnie poniżej … PLN (opcjonalnie; puste = każdy spadek)">
       <button type="submit" id="addBtn">Dodaj</button>
     </form>
     <div class="row"><b>Obserwowane loty</b><button class="ghost" id="runBtn">Sprawdź teraz</button></div>
@@ -170,9 +171,24 @@ function render(watches, history) {
       } catch (e) { showMsg(e.message, "err"); }
     };
     const link = el("a", { href: w.url, target: "_blank", rel: "noopener", textContent: "Otwórz w Skyscannerze" });
+    const tgt = el("input", { type: "number", min: "1", step: "1", value: w.target || "", placeholder: "każdy spadek", style: "width:110px;margin:0" });
+    const tgtBtn = el("button", { className: "ghost", textContent: "Zapisz próg" });
+    tgtBtn.onclick = async () => {
+      const v = parseInt(tgt.value);
+      try {
+        const cur = await readJson("watches.json", []);
+        const x = cur.find(y => y.id === w.id);
+        if (!x) throw new Error("Tego lotu już nie ma na liście.");
+        if (v > 0) x.target = v; else delete x.target;
+        await saveWatches(cur); showMsg(v > 0 ? `Powiadomię, gdy cena spadnie do ${v} PLN lub niżej.` : "Powiadomię przy każdym spadku ceny.", "ok");
+        await load2(cur);
+      } catch (e) { showMsg(e.message, "err"); }
+    };
+    const tgtBox = el("div", { style: "display:flex;gap:6px;align-items:center" }, el("span", { className: "muted", textContent: "Próg (PLN):" }), tgt, tgtBtn);
     const card = el("div", { className: "card" }, el("div", { className: "row" }, left, right));
     if (h.length > 1) card.append(spark(h));
     card.append(el("div", { className: "row", style: "margin-top:8px" }, link, del));
+    card.append(el("div", { style: "margin-top:8px" }, tgtBox));
     list.append(card);
   }
 }
@@ -203,7 +219,8 @@ $("addForm").onsubmit = async ev => {
     const cur = await readJson("watches.json", []);
     if (cur.some(x => x.id === id)) throw new Error("Ten link już jest na liście.");
     const trip = p.return_ ? `${p.depart} → ${p.return_}` : p.depart;
-    cur.push({ id, url, label: $("label").value.trim() || `${p.origin}–${p.dest} ${trip}`, ...p });
+    const target = parseInt($("target").value);
+    cur.push({ id, url, label: $("label").value.trim() || `${p.origin}–${p.dest} ${trip}`, ...p, ...(target > 0 ? { target } : {}) });
     await saveWatches(cur);
     $("addForm").reset();
     const started = await dispatch().catch(() => false);
