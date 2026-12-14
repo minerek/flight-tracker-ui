@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Flight Tracker</title>
+<style>
+  body { font: 15px/1.5 -apple-system, "Segoe UI", system-ui, sans-serif; background:#f7f8fa; color:#1f2328; margin:0; }
+  main { max-width: 820px; margin: 0 auto; padding: 24px 16px 48px; }
+  h1 { font-size: 24px; margin: 0 0 4px; }
+  .muted { color:#57606a; font-size: 13px; }
+  .card { background:#fff; border:1px solid #e5e7eb; border-radius:8px; padding:14px 16px; margin:12px 0; }
+  .row { display:flex; gap:12px; align-items:center; justify-content:space-between; flex-wrap:wrap; }
+  input { width:100%; box-sizing:border-box; padding:8px 10px; border:1px solid #d0d7de; border-radius:6px; font:inherit; margin:4px 0 10px; }
+  button { background:#3b82d4; color:#fff; border:0; border-radius:6px; padding:8px 14px; font:inherit; cursor:pointer; }
+  button.ghost { background:#fff; color:#57606a; border:1px solid #d0d7de; }
+  button:disabled { opacity:.5; cursor:default; }
+  .price { font-size:22px; font-weight:600; }
+  .down { color:#1a7f37; } .up { color:#cf222e; }
+  .msg { padding:8px 12px; border-radius:6px; margin:10px 0; }
+  .err { background:#ffebe9; color:#82071e; } .ok { background:#dafbe1; color:#116329; }
+  svg { width:100%; height:60px; display:block; margin-top:8px; }
+  a { color:#3b82d4; }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="row"><h1>✈️ Flight Tracker</h1><button class="ghost" id="settingsBtn">Ustawienia</button></div>
+  <div class="muted">Ceny sprawdzane co godzinę w tle. E-mail przychodzi, gdy cena spadnie.</div>
+  <div id="msg"></div>
+
+  <section id="setup" class="card" hidden>
+    <b>Połączenie z GitHub</b>
+    <p class="muted">Token zapisuje się tylko w tej przeglądarce (localStorage). Utwórz go w GitHub → Settings →
+      Developer settings → Fine-grained tokens: dostęp tylko do repo z danymi, uprawnienia
+      <i>Contents: Read and write</i> oraz (opcjonalnie, dla przycisku „Sprawdź teraz”) <i>Actions: Read and write</i>.</p>
+    <label>Repozytorium z danymi<input id="repo" placeholder="uzytkownik/flight-tracker"></label>
+    <label>Token<input id="token" type="password" placeholder="github_pat_..."></label>
+    <button id="saveSettings">Zapisz</button>
+  </section>
+
+  <section id="app" hidden>
+    <form id="addForm" class="card">
+      <b>Dodaj lot</b>
+      <input id="url" placeholder="Link ze Skyscannera (strona wyników), np. https://www.skyscanner.pl/transport/flights/waw/lond/270301/270308/" required>
+      <input id="label" placeholder="Nazwa (opcjonalnie)">
+      <button type="submit" id="addBtn">Dodaj</button>
+    </form>
+    <div class="row"><b>Obserwowane loty</b><button class="ghost" id="runBtn">Sprawdź teraz</button></div>
+    <div id="list"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+let token = localStorage.getItem("ft_token") || "";
+let repo = localStorage.getItem("ft_repo") || "minerek/flight-tracker";
+
+// Skyscanner koduje niektóre miasta 4 literami; Google używa kodów IATA miast.
+const CITY_CODES = {
+  lond:"LON", nyca:"NYC", pari:"PAR", rome:"ROM", mila:"MIL", toky:"TYO", stoc:"STO", mosc:"MOW",
+  chia:"CHI", wash:"WAS", buea:"BUE", riod:"RIO", sael:"SEA", sepa:"SAO", osla:"OSL", bela:"BEG",
+  buch:"BUH", brus:"BRU", berl:"BER", mado:"MAD", oska:"OSA", seou:"SEL", pekn:"BJS", shan:"SHA", jaka:"JKT",
+};
+
+function showMsg(text, cls) {
+  $("msg").innerHTML = "";
+  if (!text) return;
+  const d = document.createElement("div");
+  d.className = "msg " + cls; d.textContent = text; $("msg").appendChild(d);
+}
+
+function airport(code) {
+  code = code.toLowerCase();
+  if (CITY_CODES[code]) return CITY_CODES[code];
+  if (code.length === 3) return code.toUpperCase();
+  throw new Error(`Nieznany kod miasta Skyscannera: '${code}'. Dopisz go do CITY_CODES w index.html.`);
+}
+function ymd(s) {
+  const iso = `20${s.slice(0,2)}-${s.slice(2,4)}-${s.slice(4,6)}`;
+  const d = new Date(iso + "T00:00:00Z");
+  if (isNaN(d) || d.toISOString().slice(0,10) !== iso) throw new Error(`Niepoprawna data w linku: ${s}`);
+  return iso;
+}
+function parseUrl(url) {
+  let u;
+  try { u = new URL(url.trim()); } catch { throw new Error("To nie jest poprawny link."); }
+  if (!u.hostname.toLowerCase().includes("skyscanner")) throw new Error("To nie jest link Skyscannera.");
+  const m = u.pathname.match(/\/transport\/[a-z-]+\/([a-z]{3,4})\/([a-z]{3,4})\/(\d{6})(?:\/(\d{6}))?/i);
+  if (!m) throw new Error("Nie rozpoznaję linku. Użyj linku z wynikami, np. .../transport/flights/waw/lond/270301/270308/?adultsv2=1");
+  let adults = 1;
+  for (const k of ["adultsv2", "adults"]) {
+    if (u.searchParams.has(k)) { adults = Math.max(1, parseInt(u.searchParams.get(k)) || 1); break; }
+  }
+  return { origin: airport(m[1]), dest: airport(m[2]), depart: ymd(m[3]), return_: m[4] ? ymd(m[4]) : null, adults };
+}
+async function sha1short(s) {
+  const buf = await crypto.subtle.digest("SHA-1", new TextEncoder().encode(s));
+  return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("").slice(0, 10);
+}
+
+// ---- GitHub API ----
+function api(path, opt = {}) {
+  return fetch(`https://api.github.com/repos/${repo}/${path}`, {
+    cache: "no-store", ...opt,
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", ...(opt.headers || {}) },
+  });
+}
+async function readJson(name, def) {
+  const r = await api(`contents/data/${name}`, { headers: { Accept: "application/vnd.github.raw+json" } });
+  if (r.status === 404) return def;
+  if (!r.ok) throw new Error(r.status === 401 ? "Token odrzucony (401). Sprawdź Ustawienia." : `GitHub ${r.status} przy odczycie ${name}`);
+  return JSON.parse((await r.text()).replace(/^\uFEFF/, ""));
+}
+async function saveWatches(list) {
+  const cur = await api("contents/data/watches.json");
+  const bytes = new TextEncoder().encode(JSON.stringify(list, null, 1) + "\n");
+  const body = {
+    message: "Aktualizacja listy obserwowanych lotów",
+    content: btoa(String.fromCharCode(...bytes)),
+  };
+  if (cur.ok) body.sha = (await cur.json()).sha;
+  const r = await api("contents/data/watches.json", { method: "PUT", body: JSON.stringify(body) });
+  if (!r.ok) throw new Error(`Zapis nieudany (GitHub ${r.status}). Czy token ma uprawnienie Contents: Read and write?`);
+}
+async function dispatch() {
+  const r = await api("actions/workflows/check.yml/dispatches", { method: "POST", body: JSON.stringify({ ref: "main" }) });
+  return r.ok;
+}
+
+// ---- widok ----
+function spark(points) {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 300 60"); svg.setAttribute("preserveAspectRatio", "none");
+  const ps = points.map(p => p.price), lo = Math.min(...ps), hi = Math.max(...ps), span = hi - lo || 1;
+  const pts = ps.map((p, i) => `${(i / (ps.length - 1)) * 300},${55 - ((p - lo) / span) * 50}`).join(" ");
+  const pl = document.createElementNS(ns, "polyline");
+  pl.setAttribute("points", pts); pl.setAttribute("fill", "none");
+  pl.setAttribute("stroke", "#3b82d4"); pl.setAttribute("stroke-width", "2"); pl.setAttribute("vector-effect", "non-scaling-stroke");
+  svg.appendChild(pl);
+  return svg;
+}
+function el(tag, props = {}, ...kids) {
+  const e = Object.assign(document.createElement(tag), props);
+  kids.forEach(k => e.append(k)); return e;
+}
+function render(watches, history) {
+  const list = $("list"); list.innerHTML = "";
+  if (!watches.length) { list.append(el("div", { className: "muted", textContent: "Brak. Dodaj pierwszy link powyżej." })); return; }
+  for (const w of watches) {
+    const h = history[w.id] || [];
+    const trip = `${w.origin} → ${w.dest} · ${w.depart}` + (w.return_ ? ` → ${w.return_}` : "") + ` · ${w.adults} os.`;
+    const left = el("div", {}, el("b", { textContent: w.label }), el("div", { className: "muted", textContent: trip }));
+    const right = el("div", { style: "text-align:right" });
+    if (h.length) {
+      const last = h[h.length - 1].price, prev = h.length > 1 ? h[h.length - 2].price : null;
+      right.append(el("div", { className: "price", textContent: `${last} PLN` }));
+      if (prev !== null && prev !== last)
+        right.append(el("div", { className: last < prev ? "down" : "up", textContent: `${last < prev ? "▼" : "▲"} ${Math.abs(last - prev)} (poprzednio ${prev})` }));
+      right.append(el("div", { className: "muted", textContent: "sprawdzono " + new Date(h[h.length - 1].t).toLocaleString("pl-PL") }));
+    } else right.append(el("div", { className: "muted", textContent: "Czekam na pierwsze sprawdzenie…" }));
+    const del = el("button", { className: "ghost", textContent: "Usuń" });
+    del.onclick = async () => {
+      if (!confirm(`Usunąć „${w.label}”?`)) return;
+      try {
+        const cur = await readJson("watches.json", []);
+        await saveWatches(cur.filter(x => x.id !== w.id)); await load();
+      } catch (e) { showMsg(e.message, "err"); }
+    };
+    const link = el("a", { href: w.url, target: "_blank", rel: "noopener", textContent: "Otwórz w Skyscannerze" });
+    const card = el("div", { className: "card" }, el("div", { className: "row" }, left, right));
+    if (h.length > 1) card.append(spark(h));
+    card.append(el("div", { className: "row", style: "margin-top:8px" }, link, del));
+    list.append(card);
+  }
+}
+async function load() {
+  try {
+    const [w, h] = await Promise.all([readJson("watches.json", []), readJson("history.json", {})]);
+    render(w, h); showMsg("", "");
+  } catch (e) { showMsg(e.message, "err"); }
+}
+function init() {
+  const ready = token && repo;
+  $("setup").hidden = !!ready; $("app").hidden = !ready;
+  $("repo").value = repo; $("token").value = token;
+  if (ready) load();
+}
+
+$("settingsBtn").onclick = () => { $("setup").hidden = !$("setup").hidden; };
+$("saveSettings").onclick = () => {
+  repo = $("repo").value.trim(); token = $("token").value.trim();
+  localStorage.setItem("ft_repo", repo); localStorage.setItem("ft_token", token);
+  init();
+};
+$("addForm").onsubmit = async ev => {
+  ev.preventDefault();
+  $("addBtn").disabled = true;
+  try {
+    const url = $("url").value.trim(), p = parseUrl(url), id = await sha1short(url);
+    const cur = await readJson("watches.json", []);
+    if (cur.some(x => x.id === id)) throw new Error("Ten link już jest na liście.");
+    const trip = p.return_ ? `${p.depart} → ${p.return_}` : p.depart;
+    cur.push({ id, url, label: $("label").value.trim() || `${p.origin}–${p.dest} ${trip}`, ...p });
+    await saveWatches(cur);
+    $("addForm").reset();
+    const started = await dispatch().catch(() => false);
+    showMsg(started ? "Dodano. Pierwsze sprawdzenie uruchomione, cena pojawi się za ok. minutę (odśwież listę)."
+                    : "Dodano. Pierwsza cena pojawi się po najbliższym uruchomieniu (do godziny).", "ok");
+    await load2(cur);
+  } catch (e) { showMsg(e.message, "err"); }
+  $("addBtn").disabled = false;
+};
+async function load2(cur) { render(cur, await readJson("history.json", {})); }
+$("runBtn").onclick = async () => {
+  const ok = await dispatch().catch(() => false);
+  showMsg(ok ? "Uruchomiono sprawdzanie. Odśwież stronę za ok. minutę." : "Nie udało się uruchomić (token potrzebuje uprawnienia Actions: Read and write).", ok ? "ok" : "err");
+};
+init();
+</script>
+</body>
+</html>
