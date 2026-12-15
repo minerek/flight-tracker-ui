@@ -46,6 +46,13 @@
       <input id="url" placeholder="Link ze Skyscannera (strona wyników), np. https://www.skyscanner.pl/transport/flights/waw/lond/270301/270308/" required>
       <input id="label" placeholder="Nazwa (opcjonalnie)">
       <input id="target" type="number" min="1" step="1" placeholder="Powiadom, gdy cena spadnie poniżej … PLN (opcjonalnie; puste = każdy spadek)">
+      <div class="row" style="gap:8px">
+        <input id="maxHours" type="number" min="1" step="1" placeholder="Max czas lotu w jedną stronę, godz. (puste = bez limitu)" style="flex:2;min-width:220px">
+        <select id="maxStops" style="flex:1;min-width:150px;padding:8px 10px;border:1px solid #d0d7de;border-radius:6px;font:inherit;margin:4px 0 10px">
+          <option value="">Przesiadki: dowolnie</option><option value="0">Tylko bezpośrednie</option>
+          <option value="1">Max 1 przesiadka</option><option value="2">Max 2 przesiadki</option>
+        </select>
+      </div>
       <button type="submit" id="addBtn">Dodaj</button>
     </form>
     <div class="row"><b>Obserwowane loty</b><button class="ghost" id="runBtn">Sprawdź teraz</button></div>
@@ -152,7 +159,8 @@ function render(watches, history) {
   if (!watches.length) { list.append(el("div", { className: "muted", textContent: "Brak. Dodaj pierwszy link powyżej." })); return; }
   for (const w of watches) {
     const h = history[w.id] || [];
-    const trip = `${w.origin} → ${w.dest} · ${w.depart}` + (w.return_ ? ` → ${w.return_}` : "") + ` · ${w.adults} os.`;
+    const limits = [w.max_hours ? `< ${w.max_hours} h` : "", w.max_stops === 0 ? "bezpośrednie" : w.max_stops ? `max ${w.max_stops} przes.` : ""].filter(Boolean).join(", ");
+    const trip = `${w.origin} → ${w.dest} · ${w.depart}` + (w.return_ ? ` → ${w.return_}` : "") + ` · ${w.adults} os.` + (limits ? ` · ${limits}` : "");
     const left = el("div", {}, el("b", { textContent: w.label }), el("div", { className: "muted", textContent: trip }));
     const right = el("div", { style: "text-align:right" });
     if (h.length) {
@@ -171,20 +179,29 @@ function render(watches, history) {
       } catch (e) { showMsg(e.message, "err"); }
     };
     const link = el("a", { href: w.url, target: "_blank", rel: "noopener", textContent: "Otwórz w Skyscannerze" });
-    const tgt = el("input", { type: "number", min: "1", step: "1", value: w.target || "", placeholder: "każdy spadek", style: "width:110px;margin:0" });
-    const tgtBtn = el("button", { className: "ghost", textContent: "Zapisz próg" });
+    const tgt = el("input", { type: "number", min: "1", step: "1", value: w.target || "", placeholder: "każdy spadek", style: "width:100px;margin:0" });
+    const hrs = el("input", { type: "number", min: "1", step: "1", value: w.max_hours || "", placeholder: "bez limitu", style: "width:90px;margin:0" });
+    const stops = el("select", { style: "padding:6px;border:1px solid #d0d7de;border-radius:6px;font:inherit" });
+    [["", "dowolnie"], ["0", "bezpośrednie"], ["1", "max 1"], ["2", "max 2"]].forEach(([v, t]) => stops.append(el("option", { value: v, textContent: t })));
+    stops.value = w.max_stops === undefined || w.max_stops === null ? "" : String(w.max_stops);
+    const tgtBtn = el("button", { className: "ghost", textContent: "Zapisz" });
     tgtBtn.onclick = async () => {
-      const v = parseInt(tgt.value);
+      const v = parseInt(tgt.value), hv = parseInt(hrs.value), sv = stops.value;
       try {
         const cur = await readJson("watches.json", []);
         const x = cur.find(y => y.id === w.id);
         if (!x) throw new Error("Tego lotu już nie ma na liście.");
         if (v > 0) x.target = v; else delete x.target;
-        await saveWatches(cur); showMsg(v > 0 ? `Powiadomię, gdy cena spadnie do ${v} PLN lub niżej.` : "Powiadomię przy każdym spadku ceny.", "ok");
+        if (hv > 0) x.max_hours = hv; else delete x.max_hours;
+        if (sv !== "") x.max_stops = parseInt(sv); else delete x.max_stops;
+        await saveWatches(cur);
+        showMsg("Zapisano. Nowe limity zadziałają od następnego sprawdzenia (przycisk „Sprawdź teraz” je przyspieszy).", "ok");
         await load2(cur);
       } catch (e) { showMsg(e.message, "err"); }
     };
-    const tgtBox = el("div", { style: "display:flex;gap:6px;align-items:center" }, el("span", { className: "muted", textContent: "Próg (PLN):" }), tgt, tgtBtn);
+    const lbl = t => el("span", { className: "muted", textContent: t });
+    const tgtBox = el("div", { style: "display:flex;gap:6px;align-items:center;flex-wrap:wrap" },
+      lbl("Powiadom poniżej (PLN):"), tgt, lbl("Max czas w jedną stronę (h):"), hrs, lbl("Przesiadki:"), stops, tgtBtn);
     const card = el("div", { className: "card" }, el("div", { className: "row" }, left, right));
     if (h.length > 1) card.append(spark(h));
     card.append(el("div", { className: "row", style: "margin-top:8px" }, link, del));
@@ -219,8 +236,10 @@ $("addForm").onsubmit = async ev => {
     const cur = await readJson("watches.json", []);
     if (cur.some(x => x.id === id)) throw new Error("Ten link już jest na liście.");
     const trip = p.return_ ? `${p.depart} → ${p.return_}` : p.depart;
-    const target = parseInt($("target").value);
-    cur.push({ id, url, label: $("label").value.trim() || `${p.origin}–${p.dest} ${trip}`, ...p, ...(target > 0 ? { target } : {}) });
+    const target = parseInt($("target").value), maxHours = parseInt($("maxHours").value), maxStops = $("maxStops").value;
+    cur.push({ id, url, label: $("label").value.trim() || `${p.origin}–${p.dest} ${trip}`, ...p,
+      ...(target > 0 ? { target } : {}), ...(maxHours > 0 ? { max_hours: maxHours } : {}),
+      ...(maxStops !== "" ? { max_stops: parseInt(maxStops) } : {}) });
     await saveWatches(cur);
     $("addForm").reset();
     const started = await dispatch().catch(() => false);
