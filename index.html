@@ -27,7 +27,7 @@
 <body>
 <main>
   <div class="row"><h1>✈️ Flight Tracker</h1><button class="ghost" id="settingsBtn">Ustawienia</button></div>
-  <div class="muted">Ceny sprawdzane co godzinę w tle. E-mail przychodzi, gdy cena spadnie.</div>
+  <div class="muted">Ceny sprawdzane co 4 godziny w tle. E-mail przychodzi, gdy cena spadnie.</div>
   <div id="msg"></div>
 
   <section id="setup" class="card" hidden>
@@ -244,7 +244,7 @@ $("addForm").onsubmit = async ev => {
     $("addForm").reset();
     const started = await dispatch().catch(() => false);
     showMsg(started ? "Dodano. Pierwsze sprawdzenie uruchomione, cena pojawi się za ok. minutę (odśwież listę)."
-                    : "Dodano. Pierwsza cena pojawi się po najbliższym uruchomieniu (do godziny).", "ok");
+                    : "Dodano. Pierwsza cena pojawi się po najbliższym uruchomieniu (do 4 godzin).", "ok");
     await load2(cur);
   } catch (e) { showMsg(e.message, "err"); }
   $("addBtn").disabled = false;
